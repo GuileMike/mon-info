@@ -1,5 +1,5 @@
 // ============================================================
-// Mon Info : frontend React (v3.2)
+// Mon Info : frontend React (v3.3)
 // Fichier : frontend/src/App.jsx
 //
 // Nouveautés v3.1 :
@@ -15,6 +15,7 @@
 //   8. Navigation clavier dans les onglets et images en lazy loading.
 //   9. Pas d'image de remplacement si le visuel est absent ou cassé.
 // v3.2 : dégradés par orientation, sigles éditoriaux et contrastes des pastilles.
+// v3.3 : couleurs unies plus franches pour les médias demandés.
 // ============================================================
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
@@ -23,43 +24,40 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 // Sans variable, le backend Render est utilisé.
 const API = import.meta.env.VITE_API_URL || "https://mon-info-1.onrender.com";
 
-// Dégradés par orientation : rose/rouge à gauche, jaune/orange au centre,
-// puis bleu clair à bleu foncé à droite. Les sigles et les biais affichés
-// en texte conservent l'information indépendamment de la couleur.
-const DEGRADES = {
-  // Centre-gauche : roses.
-  lemonde: "linear-gradient(135deg, #fce7f3 0%, #f9a8d4 100%)",
+// Couleurs unies plus franches pour les médias demandés en v3.3.
+// Les autres médias conservent leurs dégradés de la v3.2. Les sigles et
+// les biais affichés en texte conservent l'information sans dépendre
+// uniquement de la couleur.
+const COULEURS_MEDIA = {
+  // Rose franc pour Le Monde, rose dégradé conservé pour Courrier International.
+  lemonde: "#db2777",
   courrierinter: "linear-gradient(135deg, #fbcfe8 0%, #f472b6 100%)",
   // Gauche : rouges, avec des intensités distinctes.
   humanite: "linear-gradient(135deg, #dc2626 0%, #7f1d1d 100%)",
   mediapart: "linear-gradient(135deg, #b91c1c 0%, #991b1b 100%)",
   blast: "linear-gradient(135deg, #e11d48 0%, #881337 100%)",
-  // Centre : jaunes et oranges.
-  leparisien: "linear-gradient(135deg, #fef08a 0%, #f59e0b 100%)",
-  ouestfrance: "linear-gradient(135deg, #fef9c3 0%, #eab308 100%)",
-  bfmtv: "linear-gradient(135deg, #ffedd5 0%, #fb923c 100%)",
+  // Centre : couleurs franches demandées, autres teintes inchangées.
+  leparisien: "#f97316",
+  ouestfrance: "#facc15",
+  bfmtv: "#f59e0b",
   franceinfo: "linear-gradient(135deg, #fef3c7 0%, #f59e0b 100%)",
-  sciencesavenir: "linear-gradient(135deg, #fde68a 0%, #d97706 100%)",
-  lequipe: "linear-gradient(135deg, #fff7ed 0%, #f97316 100%)",
-  // Centre-droite : bleus clairs.
-  figaro: "linear-gradient(135deg, #dbeafe 0%, #60a5fa 100%)",
-  challenges: "linear-gradient(135deg, #eff6ff 0%, #93c5fd 100%)",
-  // Droite : bleu très foncé pour CNEWS.
-  cnews: "linear-gradient(135deg, #1e3a8a 0%, #172554 100%)",
+  sciencesavenir: "#86efac",
+  lequipe: "#007a4d",
+  // Bleus demandés pour Le Figaro, Challenges et CNEWS.
+  figaro: "#7dd3fc",
+  challenges: "#2563eb",
+  cnews: "#1e3a8a",
 };
 
-// Texte foncé sur les dégradés clairs, blanc sur les dégradés foncés.
+// Texte foncé sur les fonds clairs, blanc sur les fonds foncés.
 const TEXTES_PASTILLE = {
-  lemonde: "#500724",
   courrierinter: "#500724",
   leparisien: "#451a03",
   ouestfrance: "#451a03",
   bfmtv: "#451a03",
   franceinfo: "#451a03",
   sciencesavenir: "#451a03",
-  lequipe: "#451a03",
   figaro: "#172554",
-  challenges: "#172554",
 };
 
 // Les sigles doublent l'information portée par les couleurs.
@@ -468,7 +466,7 @@ export default function App() {
                 <span
                   style={{
                     ...s.pastilleMedia,
-                    background: DEGRADES[m.id] || "#334155",
+                    background: COULEURS_MEDIA[m.id] || "#334155",
                     color: TEXTES_PASTILLE[m.id] || "#ffffff",
                   }}
                   title={m.nom}
@@ -550,7 +548,7 @@ export default function App() {
                         title={mediaById[id]?.nom || id}
                         style={{
                           flex: 1,
-                          background: DEGRADES[id] || "#334155",
+                          background: COULEURS_MEDIA[id] || "#334155",
                         }}
                       />
                     ))}
@@ -625,7 +623,7 @@ export default function App() {
                             <span
                               style={{
                                 ...s.pastilleMedia,
-                                background: DEGRADES[a.mediaId] || "#334155",
+                                background: COULEURS_MEDIA[a.mediaId] || "#334155",
                                 color: TEXTES_PASTILLE[a.mediaId] || "#ffffff",
                               }}
                               title={nomMedia}
