@@ -1,8 +1,14 @@
 {
   "name": "mon-info",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "private": true,
   "scripts": {
-    "start": "ts-node backend/server.ts"
+    "start": "ts-node backend/server.ts",
+    "dev": "ts-node backend/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
     "express": "^4.19.0",
