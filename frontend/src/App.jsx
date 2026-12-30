@@ -1,51 +1,63 @@
 // ============================================================
-// Mon Info — Frontend React connecté au backend (v3)
+// Mon Info : frontend React (v3.1)
 // Fichier : frontend/src/App.jsx
 //
-// Nouveautés v3 :
-//   1. URL d'API configurable : variable d'environnement VITE_API_URL
-//      (fallback vers Render) — plus besoin d'éditer le code
-//   2. Compteur "Fil" = sujets de l'onglet actif (et non le total)
-//   3. Dates affichées : fraîcheur relative du sujet ("il y a 12 min")
-//   4. Toggles Sources optimistes : mise à jour instantanée, recalcul
-//      en arrière-plan sans bloquer l'interface
-//   5. Bouton "Rafraîchir" dans l'en-tête
-//   6. mediaById mémoïsé (useMemo)
-//   7. Images : si le visuel est absent ou cassé, pas d'image du tout
-//      (l'image cassée est simplement retirée via onError)
-//   8. Accessibilité : role="tablist"/"tab", aria-selected,
-//      aria-pressed sur les toggles, aria-label sur le rafraîchissement
+// Nouveautés v3.1 :
+//   1. Rafraîchissement manuel avec /api/sujets?force=1.
+//   2. Une erreur silencieuse conserve le fil déjà affiché.
+//   3. Les réponses de requêtes obsolètes sont ignorées.
+//   4. Les dates absentes ou invalides sont affichées honnêtement.
+//   5. Les toggles vérifient la réponse HTTP et reviennent en arrière
+//      en cas d'échec.
+//   6. Couleurs actives nettoyées et segments dédupliqués par média.
+//   7. Sigles sur les pastilles : l'information ne dépend pas que
+//      de la couleur.
+//   8. Navigation clavier dans les onglets et images en lazy loading.
+//   9. Pas d'image de remplacement si le visuel est absent ou cassé.
 // ============================================================
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 
-// ⬇️ En local : créez un fichier frontend/.env.local avec la ligne
-//      VITE_API_URL=http://localhost:3000
-// Sans variable d'environnement, on retombe sur le backend Render.
+// Local : frontend/.env.local contient VITE_API_URL=http://localhost:3000
+// Sans variable, le backend Render est utilisé.
 const API = import.meta.env.VITE_API_URL || "https://mon-info-1.onrender.com";
 
-// Couleurs des journaux (id → couleur). Ajoutez vos médias ici.
+// Couleurs uniques pour les médias actifs.
 const COULEURS = {
-  lemonde: "#4338ca",
-  figaro: "#b45309",
-  libe: "#be123c",
-  humanite: "#dc2626",
+  lemonde: "#1d4ed8",
+  figaro: "#ea580c",
+  humanite: "#be123c",
   leparisien: "#0f766e",
-  ouestfrance: "#0e7490",
-  challenges: "#7c3aed",
+  ouestfrance: "#7c3aed",
+  challenges: "#a16207",
   mediapart: "#db2777",
-  bfmtv: "#1d4ed8",
+  bfmtv: "#0369a1",
   cnews: "#334155",
   franceinfo: "#ca8a04",
-  sciencesavenir: "#059669",
-  historia: "#9a3412",
-  blast: "#dc2626",
-  acrimed: "#b45309",
-  courrierinter: "#0f766e",
-  lequipe: "#ea580c",
+  sciencesavenir: "#15803d",
+  blast: "#9333ea",
+  courrierinter: "#0e7490",
+  lequipe: "#c2410c",
 };
 
-// Ordre d'affichage des onglets de tri
+// Les sigles doublent l'information portée par les couleurs.
+const SIGLES = {
+  lemonde: "LM",
+  figaro: "LF",
+  humanite: "LH",
+  leparisien: "LP",
+  ouestfrance: "OF",
+  challenges: "CH",
+  mediapart: "MED",
+  bfmtv: "BFM",
+  cnews: "CNEWS",
+  franceinfo: "FI",
+  sciencesavenir: "SA",
+  blast: "BL",
+  courrierinter: "CI",
+  lequipe: "EQ",
+};
+
 const CATEGORIES = [
   "Tous",
   "Actualité",
@@ -57,11 +69,12 @@ const CATEGORIES = [
   "Sport",
 ];
 
-// ------------------------------------------------------------
-// Fraîcheur relative : "à l'instant", "il y a 12 min", "il y a 3 h"…
-// ------------------------------------------------------------
 function fraicheur(dateIso) {
-  const diff = Date.now() - new Date(dateIso).getTime();
+  if (!dateIso) return "date inconnue";
+  const timestamp = new Date(dateIso).getTime();
+  if (Number.isNaN(timestamp)) return "date inconnue";
+
+  const diff = Math.max(0, Date.now() - timestamp);
   const min = Math.floor(diff / 60000);
   if (min < 1) return "à l'instant";
   if (min < 60) return `il y a ${min} min`;
@@ -75,69 +88,121 @@ export default function App() {
   const [sujets, setSujets] = useState(null);
   const [medias, setMedias] = useState([]);
   const [chargement, setChargement] = useState(true);
-  const [majEnCours, setMajEnCours] = useState(false); // rafraîchissement silencieux
+  const [majEnCours, setMajEnCours] = useState(false);
   const [erreur, setErreur] = useState(null);
+  const [avertissement, setAvertissement] = useState(null);
   const [onglet, setOnglet] = useState("Tous");
   const [vueSources, setVueSources] = useState(false);
+  const [imagesKO, setImagesKO] = useState({});
+  const requeteChargement = useRef(0);
 
-  // v3 : charger() accepte un mode "silencieux" qui ne bloque pas l'UI
-  const charger = useCallback(async (silencieux = false) => {
+  // options.silencieux : ne remplace pas le fil par un écran d'erreur.
+  // options.force : demande aussi un recalcul au backend.
+  const charger = useCallback(async (options = {}) => {
+    const { silencieux = false, force = false } = options;
+    const numeroRequete = ++requeteChargement.current;
+
     if (silencieux) {
       setMajEnCours(true);
     } else {
       setChargement(true);
+      setErreur(null);
     }
-    setErreur(null);
+
     try {
+      const urlSujets = API + "/api/sujets" + (force ? "?force=1" : "");
       const [rS, rM] = await Promise.all([
-        fetch(API + "/api/sujets"),
+        fetch(urlSujets),
         fetch(API + "/api/medias"),
       ]);
+
       if (!rS.ok) throw new Error("Backend injoignable (" + rS.status + ")");
-      setSujets(await rS.json());
-      setMedias(await rM.json());
+      if (!rM.ok) throw new Error("Catalogue des médias injoignable (" + rM.status + ")");
+
+      const [nouveauxSujets, nouveauxMedias] = await Promise.all([
+        rS.json(),
+        rM.json(),
+      ]);
+
+      // Une réponse plus ancienne ne doit pas écraser une réponse récente.
+      if (numeroRequete !== requeteChargement.current) return;
+      setSujets(nouveauxSujets);
+      setMedias(nouveauxMedias);
+      setAvertissement(null);
     } catch (e) {
-      setErreur(e.message);
+      if (numeroRequete !== requeteChargement.current) return;
+      if (silencieux) {
+        setAvertissement("Mise à jour impossible. Le fil affiché peut ne plus être à jour.");
+      } else {
+        setErreur(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setChargement(false);
-      setMajEnCours(false);
+      if (numeroRequete === requeteChargement.current) {
+        setChargement(false);
+        setMajEnCours(false);
+      }
     }
   }, []);
 
-  useEffect(() => { charger(); }, [charger]);
+  useEffect(() => {
+    charger();
+  }, [charger]);
 
-  // v3 : bascule optimiste — l'UI réagit instantanément, le recalcul
-  // du fil se fait ensuite en arrière-plan (silencieux)
   const toggleMedia = async (id) => {
+    // Mise à jour optimiste immédiate.
     setMedias((ms) =>
       ms.map((m) => (m.id === id ? { ...m, actif: !m.actif } : m))
     );
+    setAvertissement(null);
+
     try {
-      await fetch(API + "/api/medias/" + id + "/toggle", { method: "POST" });
+      const reponse = await fetch(API + "/api/medias/" + id + "/toggle", {
+        method: "POST",
+      });
+      if (!reponse.ok) throw new Error("Toggle refusé (" + reponse.status + ")");
     } catch {
-      // En cas d'échec, on resynchronise avec le serveur
-      charger(true);
+      // Annulation locale puis resynchronisation avec le serveur.
+      setMedias((ms) =>
+        ms.map((m) => (m.id === id ? { ...m, actif: !m.actif } : m))
+      );
+      setAvertissement("La source n'a pas pu être modifiée.");
+      charger({ silencieux: true });
       return;
     }
-    charger(true);
+
+    // Le toggle a invalidé le cache : ce chargement déclenche le recalcul.
+    charger({ silencieux: true });
   };
 
-  // v3 : mémoïsé — recalculé seulement quand medias change
   const mediaById = useMemo(
     () => Object.fromEntries(medias.map((m) => [m.id, m])),
     [medias]
   );
 
-  // v3 : sujets filtrés calculés tôt pour alimenter le compteur du Fil
   const sujetsFiltres = useMemo(() => {
     if (!sujets) return [];
-    return onglet === "Tous" ? sujets : sujets.filter((x) => x.categorie === onglet);
+    return onglet === "Tous"
+      ? sujets
+      : sujets.filter((x) => x.categorie === onglet);
   }, [sujets, onglet]);
 
-  // v3 : état d'image par sujet pour le fallback (image cassée/absente)
-  const [imagesKO, setImagesKO] = useState({});
   const marquerImageKO = (id) =>
     setImagesKO((etat) => (etat[id] ? etat : { ...etat, [id]: true }));
+
+  const indexOnglet = CATEGORIES.indexOf(onglet);
+
+  const gererClavierOnglets = (evenement, index) => {
+    let nouvelIndex = null;
+    if (evenement.key === "ArrowRight") nouvelIndex = (index + 1) % CATEGORIES.length;
+    if (evenement.key === "ArrowLeft") nouvelIndex = (index - 1 + CATEGORIES.length) % CATEGORIES.length;
+    if (evenement.key === "Home") nouvelIndex = 0;
+    if (evenement.key === "End") nouvelIndex = CATEGORIES.length - 1;
+    if (nouvelIndex === null) return;
+
+    evenement.preventDefault();
+    setOnglet(CATEGORIES[nouvelIndex]);
+    document.getElementById(`onglet-${nouvelIndex}`)?.focus();
+  };
 
   const s = {
     app: {
@@ -170,7 +235,7 @@ export default function App() {
       cursor: "pointer",
     },
     boutonVert: {
-      background: "#16a34a",
+      background: "#166534",
       color: "white",
       border: "none",
       borderRadius: 8,
@@ -179,7 +244,7 @@ export default function App() {
       cursor: "pointer",
     },
     boutonGris: {
-      background: "#94a3b8",
+      background: "#64748b",
       color: "white",
       border: "none",
       borderRadius: 8,
@@ -260,12 +325,21 @@ export default function App() {
       alignItems: "flex-start",
       padding: "6px 0",
     },
-    dot: {
-      width: 10,
-      height: 10,
+    pastilleMedia: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      minWidth: 24,
+      height: 17,
+      padding: "0 4px",
       borderRadius: 999,
+      color: "white",
+      fontSize: 8,
+      fontWeight: 800,
+      lineHeight: 1,
+      whiteSpace: "nowrap",
       flexShrink: 0,
-      marginTop: 5,
+      marginTop: 2,
     },
     sourceLigne: {
       display: "flex",
@@ -277,14 +351,20 @@ export default function App() {
       margin: "0 16px 8px",
       boxShadow: "0 1px 2px rgba(0,0,0,.06)",
     },
-    texteGris: { color: "#94a3b8" },
-    // v3 : petit indicateur "mise à jour…" pendant le recalcul silencieux
+    texteGris: { color: "#64748b" },
     bandeauMaj: {
       textAlign: "center",
       fontSize: 11,
-      color: "#64748b",
-      padding: "6px 0",
+      color: "#334155",
+      padding: "6px 12px",
       background: "#f1f5f9",
+    },
+    bandeauErreur: {
+      textAlign: "center",
+      fontSize: 11,
+      color: "#92400e",
+      padding: "6px 12px",
+      background: "#fef3c7",
     },
   };
 
@@ -299,11 +379,14 @@ export default function App() {
   if (erreur) {
     return (
       <div style={{ ...s.app, textAlign: "center", paddingTop: 80 }}>
-        <p style={{ color: "#dc2626", fontWeight: 600 }}>
+        <p style={{ color: "#b91c1c", fontWeight: 600 }}>
           Impossible de joindre le backend
         </p>
         <p style={{ color: "#64748b", fontSize: 14 }}>{erreur}</p>
-        <button style={{ ...s.bouton, marginTop: 12 }} onClick={() => charger()}>
+        <button
+          style={{ ...s.bouton, marginTop: 12 }}
+          onClick={() => charger({ force: true })}
+        >
           Réessayer
         </button>
       </div>
@@ -312,16 +395,15 @@ export default function App() {
 
   return (
     <div style={s.app}>
-      {/* EN-TÊTE */}
       <div style={s.header}>
         <h1 style={s.titre}>🇫🇷 Mon Info</h1>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          {/* v3 : bouton Rafraîchir, accessible */}
           <button
             style={s.boutonRafraichir}
-            onClick={() => charger(true)}
-            aria-label="Rafraîchir le fil"
-            title="Rafraîchir"
+            onClick={() => charger({ silencieux: true, force: true })}
+            aria-label="Forcer le rafraîchissement du fil"
+            title="Forcer le rafraîchissement"
+            disabled={majEnCours}
           >
             {majEnCours ? "⏳" : "⟳"}
           </button>
@@ -337,16 +419,18 @@ export default function App() {
             onClick={() => setVueSources(false)}
             aria-pressed={!vueSources}
           >
-            {/* v3 : compteur = sujets de l'onglet actif */}
             Fil ({sujetsFiltres.length})
           </button>
         </div>
       </div>
 
-      {/* v3 : bandeau discret pendant un recalcul en arrière-plan */}
-      {majEnCours ? <div style={s.bandeauMaj}>Mise à jour du fil…</div> : null}
+      {majEnCours ? (
+        <div style={s.bandeauMaj} role="status">Mise à jour du fil…</div>
+      ) : null}
+      {avertissement ? (
+        <div style={s.bandeauErreur} role="status">{avertissement}</div>
+      ) : null}
 
-      {/* VUE SOURCES */}
       {vueSources ? (
         <div style={{ paddingTop: 12 }}>
           <p style={{ ...s.texteGris, fontSize: 12, margin: "0 16px 8px" }}>
@@ -356,15 +440,19 @@ export default function App() {
           {medias.map((m) => (
             <div
               key={m.id}
-              style={{ ...s.sourceLigne, opacity: m.actif ? 1 : 0.5 }}
+              style={{ ...s.sourceLigne, opacity: m.actif ? 1 : 0.55 }}
             >
               <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                 <span
                   style={{
-                    ...s.dot,
+                    ...s.pastilleMedia,
                     background: COULEURS[m.id] || "#334155",
                   }}
-                />
+                  title={m.nom}
+                  aria-hidden="true"
+                >
+                  {SIGLES[m.id] || "?"}
+                </span>
                 <div>
                   <div style={{ fontSize: 14, fontWeight: 600 }}>
                     {m.nom}{" "}
@@ -377,7 +465,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-              {/* v3 : aria-pressed pour les lecteurs d'écran */}
               <button
                 style={m.actif ? s.boutonVert : s.boutonGris}
                 onClick={() => toggleMedia(m.id)}
@@ -391,151 +478,177 @@ export default function App() {
         </div>
       ) : (
         <>
-          {/* ONGLETS DE TRI — v3 : sémantique role="tablist"/"tab" */}
           <div style={s.barreOnglets} role="tablist" aria-label="Catégories">
-            {CATEGORIES.map((c) => (
+            {CATEGORIES.map((c, index) => (
               <button
                 key={c}
+                id={`onglet-${index}`}
                 role="tab"
                 aria-selected={onglet === c}
+                aria-controls="panel-fil"
+                tabIndex={onglet === c ? 0 : -1}
                 style={onglet === c ? s.ongletActif : s.onglet}
                 onClick={() => setOnglet(c)}
+                onKeyDown={(e) => gererClavierOnglets(e, index)}
               >
                 {c}
               </button>
             ))}
           </div>
 
-          {/* FIL */}
-          {sujetsFiltres.map((sujet) => {
-            const premier = sujet.articles[0];
-            const couleurs = sujet.articles
-              .map((a) => COULEURS[a.mediaId] || "#334155")
-              .filter((v, i, arr) => arr.indexOf(v) === i);
+          <div
+            id="panel-fil"
+            role="tabpanel"
+            aria-labelledby={`onglet-${indexOnglet}`}
+          >
+            {sujetsFiltres.map((sujet) => {
+              const premier = sujet.articles[0];
+              const idsMedias = sujet.articles
+                .map((a) => a.mediaId)
+                .filter((v, i, arr) => arr.indexOf(v) === i);
 
-            // v3 : fraîcheur = date de l'article le plus récent du sujet
-            const datePlusRecente = sujet.articles.reduce(
-              (max, a) => (new Date(a.date) > max ? new Date(a.date) : max),
-              new Date(0)
-            );
-            const fraiche = fraicheur(datePlusRecente.toISOString());
+              const datePlusRecente = sujet.articles.reduce((max, a) => {
+                if (!a.date) return max;
+                const date = new Date(a.date);
+                if (Number.isNaN(date.getTime())) return max;
+                return max === null || date > max ? date : max;
+              }, null);
 
-            const afficherImage =
-              premier && premier.visuel && !imagesKO[sujet.id];
+              const dateIso = datePlusRecente
+                ? datePlusRecente.toISOString()
+                : null;
 
-            return (
-              <div key={sujet.id} style={s.carte}>
-                {/* Barre de couleurs des médias du sujet */}
-                <div style={s.barreCouleurs}>
-                  {couleurs.map((c, i) => (
-                    <div key={i} style={{ flex: 1, background: c }} />
-                  ))}
-                </div>
-
-                {/* v3 : image seulement si présente ; si elle casse
-                    (onError), on la retire simplement — pas de substitut */}
-                {premier && premier.visuel && !imagesKO[sujet.id] ? (
-                  <img
-                    src={premier.visuel}
-                    alt=""
-                    style={s.image}
-                    onError={() => marquerImageKO(sujet.id)}
-                  />
-                ) : null}
-
-                <div style={s.contenu}>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: "#64748b",
-                      marginBottom: 4,
-                      display: "flex",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <span>{sujet.categorie}</span>
-                    {/* v3 : fraîcheur du sujet */}
-                    <span title={datePlusRecente.toLocaleString("fr-FR")}>
-                      {fraiche}
-                    </span>
+              return (
+                <div key={sujet.id} style={s.carte}>
+                  <div style={s.barreCouleurs} aria-hidden="true">
+                    {idsMedias.map((id) => (
+                      <div
+                        key={id}
+                        title={mediaById[id]?.nom || id}
+                        style={{
+                          flex: 1,
+                          background: COULEURS[id] || "#334155",
+                        }}
+                      />
+                    ))}
                   </div>
-                  <h2
-                    style={{
-                      fontSize: 15,
-                      fontWeight: 700,
-                      margin: "0 0 8px",
-                      lineHeight: 1.35,
-                    }}
-                  >
-                    {sujet.titre}
-                  </h2>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      color: "#334155",
-                      background: "#f1f5f9",
-                      borderRadius: 999,
-                      padding: "2px 8px",
-                    }}
-                  >
-                    {sujet.articles.length} média
-                    {sujet.articles.length > 1 ? "s" : ""}
-                  </span>{" "}
-                  {sujet.desaccord ? (
-                    <span style={s.badgeDesaccord}>
-                      ⚡ désaccord de couverture
-                    </span>
+
+                  {premier && premier.visuel && !imagesKO[sujet.id] ? (
+                    <img
+                      src={premier.visuel}
+                      alt=""
+                      loading="lazy"
+                      style={s.image}
+                      onError={() => marquerImageKO(sujet.id)}
+                    />
                   ) : null}
 
-                  {/* Liste des articles, avec pastille colorée du journal */}
-                  <div style={{ marginTop: 12 }}>
-                    {sujet.articles.map((a) => {
-                      const m = mediaById[a.mediaId];
-                      const couleur = COULEURS[a.mediaId] || "#334155";
-                      return (
-                        <div key={a.id} style={s.ligneArticle}>
-                          <span style={{ ...s.dot, background: couleur }} />
-                          <div>
-                            <a
-                              href={a.lien}
-                              target="_blank"
-                              rel="noreferrer"
+                  <div style={s.contenu}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "#64748b",
+                        marginBottom: 4,
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span>{sujet.categorie}</span>
+                      <span
+                        title={
+                          datePlusRecente
+                            ? datePlusRecente.toLocaleString("fr-FR")
+                            : "Date non fournie par le flux"
+                        }
+                      >
+                        {fraicheur(dateIso)}
+                      </span>
+                    </div>
+                    <h2
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        margin: "0 0 8px",
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      {sujet.titre}
+                    </h2>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: "#334155",
+                        background: "#f1f5f9",
+                        borderRadius: 999,
+                        padding: "2px 8px",
+                      }}
+                    >
+                      {sujet.articles.length} média
+                      {sujet.articles.length > 1 ? "s" : ""}
+                    </span>{" "}
+                    {sujet.desaccord ? (
+                      <span style={s.badgeDesaccord}>
+                        ⚡ désaccord de couverture
+                      </span>
+                    ) : null}
+
+                    <div style={{ marginTop: 12 }}>
+                      {sujet.articles.map((a) => {
+                        const m = mediaById[a.mediaId];
+                        const nomMedia = m ? m.nom : a.mediaId;
+                        return (
+                          <div key={`${a.mediaId}-${a.id}`} style={s.ligneArticle}>
+                            <span
                               style={{
-                                color: "#1d4ed8",
-                                fontSize: 13,
-                                textDecoration: "none",
+                                ...s.pastilleMedia,
+                                background: COULEURS[a.mediaId] || "#334155",
                               }}
+                              title={nomMedia}
+                              aria-hidden="true"
                             >
-                              {m ? m.nom : a.mediaId} — {a.titre}
-                            </a>
-                            {m ? (
-                              <span
+                              {SIGLES[a.mediaId] || "?"}
+                            </span>
+                            <div>
+                              <a
+                                href={a.lien}
+                                target="_blank"
+                                rel="noreferrer"
                                 style={{
-                                  ...s.texteGris,
-                                  fontSize: 10,
-                                  marginLeft: 6,
+                                  color: "#1d4ed8",
+                                  fontSize: 13,
+                                  textDecoration: "none",
                                 }}
                               >
-                                ({m.biais})
-                              </span>
-                            ) : null}
+                                {nomMedia} : {a.titre}
+                              </a>
+                              {m ? (
+                                <span
+                                  style={{
+                                    ...s.texteGris,
+                                    fontSize: 10,
+                                    marginLeft: 6,
+                                  }}
+                                >
+                                  ({m.biais})
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
 
-          {sujetsFiltres.length === 0 ? (
-            <p
-              style={{ ...s.texteGris, textAlign: "center", marginTop: 40 }}
-            >
-              Aucun sujet en {onglet} pour le moment.
-            </p>
-          ) : null}
+            {sujetsFiltres.length === 0 ? (
+              <p style={{ ...s.texteGris, textAlign: "center", marginTop: 40 }}>
+                Aucun sujet en {onglet} pour le moment.
+              </p>
+            ) : null}
+          </div>
         </>
       )}
 
@@ -547,7 +660,7 @@ export default function App() {
           marginTop: 24,
         }}
       >
-        Mon Info — comparateur de couverture médiatique
+        Mon Info : comparateur de couverture médiatique
       </p>
     </div>
   );
